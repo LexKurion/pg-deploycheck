@@ -28,61 +28,151 @@ function stripComments(sql: string): string {
 }
 
 function splitStatements(sql: string): SqlStatement[] {
-  const lines = sql.split("\n");
   const statements: SqlStatement[] = [];
-  let buffer: string[] = [];
-  let startLine = 1;
+  const len = sql.length;
+  let i = 0;
+  let line = 1;
+  let stmtStartLine: number | null = null;
+  let stmtStartIdx = 0;
   let pendingIgnores = new Set<string>();
+  let inSingle = false;
+  let inDouble = false;
+  let dollarTag: string | null = null;
 
-  for (let i = 0; i < lines.length; i += 1) {
-    const line = lines[i];
-    const lineNum = i + 1;
-    const trimmed = line.trim();
+  const flush = (endIdx: number): void => {
+    const raw = sql.slice(stmtStartIdx, endIdx);
+    const cleaned = stripComments(raw).trim();
+    if (cleaned.length > 0 && stmtStartLine !== null) {
+      const allIgnores = new Set<string>(pendingIgnores);
+      for (const r of extractIgnoredRules(raw)) allIgnores.add(r);
+      statements.push({
+        text: raw,
+        startLine: stmtStartLine,
+        ignoredRules: allIgnores,
+      });
+      pendingIgnores = new Set<string>();
+    }
+    stmtStartLine = null;
+    stmtStartIdx = endIdx + 1;
+  };
 
-    if (buffer.length === 0 && trimmed.startsWith("--")) {
-      for (const r of extractIgnoredRules(line)) pendingIgnores.add(r);
+  while (i < len) {
+    const ch = sql[i];
+    const next = i + 1 < len ? sql[i + 1] : "";
+
+    if (inSingle) {
+      if (ch === "'" && next === "'") {
+        i += 2;
+        continue;
+      }
+      if (ch === "'") inSingle = false;
+      if (ch === "\n") line += 1;
+      i += 1;
       continue;
     }
 
-    if (buffer.length === 0) {
-      if (trimmed.length === 0) {
-        pendingIgnores = new Set<string>();
+    if (inDouble) {
+      if (ch === '"' && next === '"') {
+        i += 2;
         continue;
       }
-      startLine = lineNum;
+      if (ch === '"') inDouble = false;
+      if (ch === "\n") line += 1;
+      i += 1;
+      continue;
     }
 
-    buffer.push(line);
-    const localIgnores = extractIgnoredRules(line);
-    for (const r of localIgnores) pendingIgnores.add(r);
-
-    if (line.includes(";")) {
-      const rawChunk = buffer.join("\n");
-      const parts = rawChunk.split(";");
-      for (let p = 0; p < parts.length; p += 1) {
-        const part = parts[p];
-        if (stripComments(part).trim().length > 0) {
-          statements.push({
-            text: part,
-            startLine,
-            ignoredRules: new Set(pendingIgnores),
-          });
-        }
+    if (dollarTag !== null) {
+      if (sql.startsWith(dollarTag, i)) {
+        i += dollarTag.length;
+        dollarTag = null;
+        continue;
       }
-      buffer = [];
-      pendingIgnores = new Set<string>();
+      if (ch === "\n") line += 1;
+      i += 1;
+      continue;
     }
+
+    // Line comment --
+    if (ch === "-" && next === "-") {
+      const commentEnd = sql.indexOf("\n", i);
+      const sliceEnd = commentEnd === -1 ? len : commentEnd;
+      const commentText = sql.slice(i, sliceEnd);
+      for (const r of extractIgnoredRules(commentText)) pendingIgnores.add(r);
+      if (commentEnd === -1) break;
+      i = commentEnd + 1;
+      line += 1;
+      continue;
+    }
+
+    // Block comment /* ... */
+    if (ch === "/" && next === "*") {
+      const commentEnd = sql.indexOf("*/", i + 2);
+      const sliceEnd = commentEnd === -1 ? len : commentEnd + 2;
+      const commentText = sql.slice(i, sliceEnd);
+      for (const r of extractIgnoredRules(commentText)) pendingIgnores.add(r);
+      for (let k = i; k < sliceEnd; k += 1) {
+        if (sql[k] === "\n") line += 1;
+      }
+      if (commentEnd === -1) break;
+      i = sliceEnd;
+      continue;
+    }
+
+    // Dollar-quoted block $$...$$ or $tag$...$tag$
+    if (ch === "$") {
+      const tagMatch = sql.slice(i).match(/^\$[A-Za-z_0-9]*\$/);
+      if (tagMatch) {
+        if (stmtStartLine === null) {
+          stmtStartLine = line;
+          stmtStartIdx = i;
+        }
+        dollarTag = tagMatch[0];
+        i += dollarTag.length;
+        continue;
+      }
+    }
+
+    if (ch === "'") {
+      if (stmtStartLine === null) {
+        stmtStartLine = line;
+        stmtStartIdx = i;
+      }
+      inSingle = true;
+      i += 1;
+      continue;
+    }
+
+    if (ch === '"') {
+      if (stmtStartLine === null) {
+        stmtStartLine = line;
+        stmtStartIdx = i;
+      }
+      inDouble = true;
+      i += 1;
+      continue;
+    }
+
+    if (ch === ";") {
+      flush(i);
+      i += 1;
+      continue;
+    }
+
+    if (ch === "\n") {
+      line += 1;
+      i += 1;
+      continue;
+    }
+
+    if (stmtStartLine === null && !/\s/.test(ch)) {
+      stmtStartLine = line;
+      stmtStartIdx = i;
+    }
+    i += 1;
   }
 
-  const tail = buffer.join("\n");
-  if (stripComments(tail).trim().length > 0) {
-    statements.push({
-      text: tail,
-      startLine,
-      ignoredRules: pendingIgnores,
-    });
-  }
-
+  flush(len);
   return statements;
 }
 

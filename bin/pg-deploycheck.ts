@@ -1,7 +1,12 @@
 #!/usr/bin/env node
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { analyzeEnv, parseEnvFile, scanExampleForSecrets } from "../src/env-analyzer.ts";
+import {
+  analyzeEnv,
+  parseEnvFile,
+  scanExampleForSecrets,
+  validateEnvSchema,
+} from "../src/env-analyzer.ts";
 import { formatGithubActions, formatJson, formatTerminal } from "../src/reporter.ts";
 import { analyzeSql } from "../src/sql-analyzer.ts";
 import type { EnvAnalysisResult, EnvSchema, GuardReport, SqlAnalysisResult } from "../src/types.ts";
@@ -19,9 +24,12 @@ Usage:
 }
 
 function getFlag(args: string[], flag: string): string | undefined {
-  const idx = args.indexOf(flag);
-  if (idx === -1 || idx + 1 >= args.length) return undefined;
-  return args[idx + 1];
+  const prefix = `${flag}=`;
+  for (let i = 0; i < args.length; i += 1) {
+    if (args[i] === flag && i + 1 < args.length) return args[i + 1];
+    if (args[i].startsWith(prefix)) return args[i].slice(prefix.length);
+  }
+  return undefined;
 }
 
 function collectSqlFiles(target: string): string[] {
@@ -117,7 +125,7 @@ function main(): void {
     const envResults: EnvAnalysisResult[] = [];
 
     if (schemaPath && envPath) {
-      const schema = JSON.parse(readFileSync(resolve(schemaPath), "utf8")) as EnvSchema;
+      const schema = validateEnvSchema(JSON.parse(readFileSync(resolve(schemaPath), "utf8")) as unknown);
       const parsed = parseEnvFile(readFileSync(resolve(envPath), "utf8"));
       envResults.push(analyzeEnv(schema, parsed.values, { file: envPath, lineMap: parsed.lines }));
     }
@@ -144,12 +152,17 @@ function main(): void {
       : [];
     const envResults: EnvAnalysisResult[] = [];
     if (schemaPath && envPath) {
-      const schema = JSON.parse(readFileSync(resolve(schemaPath), "utf8")) as EnvSchema;
+      const schema = validateEnvSchema(JSON.parse(readFileSync(resolve(schemaPath), "utf8")) as unknown);
       const parsed = parseEnvFile(readFileSync(resolve(envPath), "utf8"));
       envResults.push(analyzeEnv(schema, parsed.values, { file: envPath, lineMap: parsed.lines }));
     }
     if (examplePath) {
       envResults.push(scanExampleForSecrets(readFileSync(resolve(examplePath), "utf8"), examplePath));
+    }
+    if (sqlResults.length === 0 && envResults.length === 0) {
+      console.error("Provide at least one target: --sql <file-or-dir>, --schema/--env, or --example");
+      process.exitCode = 1;
+      return;
     }
     emitReport(buildReport(sqlResults, envResults), format);
     return;
