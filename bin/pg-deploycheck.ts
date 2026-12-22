@@ -26,8 +26,12 @@ Usage:
 function getFlag(args: string[], flag: string): string | undefined {
   const prefix = `${flag}=`;
   for (let i = 0; i < args.length; i += 1) {
-    if (args[i] === flag && i + 1 < args.length) return args[i + 1];
-    if (args[i].startsWith(prefix)) return args[i].slice(prefix.length);
+    let value: string | undefined;
+    if (args[i] === flag) value = args[i + 1];
+    else if (args[i].startsWith(prefix)) value = args[i].slice(prefix.length);
+    else continue;
+    if (!value || value.startsWith("--")) throw new Error(`${flag} needs a value`);
+    return value;
   }
   return undefined;
 }

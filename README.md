@@ -8,7 +8,7 @@ One accidental `CREATE INDEX` without `CONCURRENTLY` can lock a production table
 
 ## Features
 
-- **12 PostgreSQL Safety Rules:**
+- **15 PostgreSQL Safety Rules:**
   1. `pg-create-index-concurrently`
   2. `pg-drop-index-concurrently`
   3. `pg-add-column-not-null-no-default`
@@ -21,6 +21,10 @@ One accidental `CREATE INDEX` without `CONCURRENTLY` can lock a production table
   10. `pg-reindex-concurrently`
   11. `pg-vacuum-full`
   12. `pg-dml-without-where`
+  13. `pg-concurrently-in-transaction`
+  14. `pg-set-not-null`
+  15. `pg-add-unique-using-index`
+- **Limits:** `DO` blocks are analyzed, but SQL built at runtime (`EXECUTE '...'`) and function bodies are not.
 - **Inline Ignores:** Add `-- pg-deploycheck-ignore: <rule-id>` directly above intentional exceptions.
 - **Env Schema Validation:** Type-checks `string`, `number`, `boolean`, `url`, `email`, `enum`, `port`, `minLength`, and regex patterns.
 - **`.env.example` Secret Leak Detection:** Flags AWS, Stripe live, OpenAI/Anthropic, GitHub, Slack, and PEM private keys.
