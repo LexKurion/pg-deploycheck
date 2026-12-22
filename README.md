@@ -66,7 +66,7 @@ node ./bin/pg-deploycheck.ts check --sql ./migrations --example .env.example --f
 ## GitHub Actions
 
 ```yaml
-- uses: LexKurion/pg-deploycheck@v0.1.0
+- uses: LexKurion/pg-deploycheck@v0.1.1
   with:
     sql: migrations
     example: .env.example

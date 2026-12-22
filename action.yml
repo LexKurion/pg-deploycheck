@@ -31,10 +31,17 @@ runs:
   steps:
     - name: Run pg-deploycheck
       shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        INPUT_SQL: ${{ inputs.sql }}
+        INPUT_SCHEMA: ${{ inputs.schema }}
+        INPUT_ENV: ${{ inputs.env }}
+        INPUT_EXAMPLE: ${{ inputs.example }}
+        INPUT_FORMAT: ${{ inputs.format }}
       run: |
-        ARGS=(check --format "${{ inputs.format }}")
-        [ -n "${{ inputs.sql }}" ] && ARGS+=(--sql "${{ inputs.sql }}")
-        [ -n "${{ inputs.schema }}" ] && ARGS+=(--schema "${{ inputs.schema }}")
-        [ -n "${{ inputs.env }}" ] && ARGS+=(--env "${{ inputs.env }}")
-        [ -n "${{ inputs.example }}" ] && ARGS+=(--example "${{ inputs.example }}")
-        node "${{ github.action_path }}/bin/pg-deploycheck.ts" "${ARGS[@]}"
+        ARGS=(check --format "${INPUT_FORMAT:-github}")
+        if [ -n "${INPUT_SQL:-}" ]; then ARGS+=(--sql "$INPUT_SQL"); fi
+        if [ -n "${INPUT_SCHEMA:-}" ]; then ARGS+=(--schema "$INPUT_SCHEMA"); fi
+        if [ -n "${INPUT_ENV:-}" ]; then ARGS+=(--env "$INPUT_ENV"); fi
+        if [ -n "${INPUT_EXAMPLE:-}" ]; then ARGS+=(--example "$INPUT_EXAMPLE"); fi
+        node "$ACTION_PATH/bin/pg-deploycheck.ts" "${ARGS[@]}"
