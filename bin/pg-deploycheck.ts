@@ -1,0 +1,168 @@
+#!/usr/bin/env node
+import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { analyzeEnv, parseEnvFile, scanExampleForSecrets } from "../src/env-analyzer.ts";
+import { formatGithubActions, formatJson, formatTerminal } from "../src/reporter.ts";
+import { analyzeSql } from "../src/sql-analyzer.ts";
+import type { EnvAnalysisResult, EnvSchema, GuardReport, SqlAnalysisResult } from "../src/types.ts";
+
+function printHelp(): void {
+  console.log(`pg-deploycheck — PostgreSQL Migration Safety & Env Schema Guard (LexKurion)
+
+Usage:
+  pg-deploycheck init [--out env.schema.json]
+  pg-deploycheck check-sql <file-or-dir> [--format terminal|json|github]
+  pg-deploycheck check-env --schema <file> --env <file> [--example <file>] [--format terminal|json|github]
+  pg-deploycheck check [--sql <file-or-dir>] [--schema <file>] [--env <file>] [--example <file>] [--format terminal|json|github]
+  pg-deploycheck --help
+`);
+}
+
+function getFlag(args: string[], flag: string): string | undefined {
+  const idx = args.indexOf(flag);
+  if (idx === -1 || idx + 1 >= args.length) return undefined;
+  return args[idx + 1];
+}
+
+function collectSqlFiles(target: string): string[] {
+  const abs = resolve(target);
+  const st = statSync(abs);
+  if (st.isFile()) return [abs];
+  const out: string[] = [];
+  for (const entry of readdirSync(abs).sort()) {
+    const full = join(abs, entry);
+    const est = statSync(full);
+    if (est.isDirectory()) {
+      out.push(...collectSqlFiles(full));
+    } else if (entry.endsWith(".sql")) {
+      out.push(full);
+    }
+  }
+  return out;
+}
+
+function buildReport(
+  sqlResults: SqlAnalysisResult[],
+  envResults: EnvAnalysisResult[],
+): GuardReport {
+  const totalErrors =
+    sqlResults.reduce((s, r) => s + r.errors, 0) +
+    envResults.reduce((s, r) => s + r.errors, 0);
+  const totalWarnings =
+    sqlResults.reduce((s, r) => s + r.warnings, 0) +
+    envResults.reduce((s, r) => s + r.warnings, 0);
+  return {
+    sqlResults,
+    envResults,
+    totalErrors,
+    totalWarnings,
+    passed: totalErrors === 0,
+  };
+}
+
+function emitReport(report: GuardReport, format: string): void {
+  if (format === "json") console.log(formatJson(report));
+  else if (format === "github") console.log(formatGithubActions(report));
+  else console.log(formatTerminal(report));
+  process.exitCode = report.passed ? 0 : 1;
+}
+
+function main(): void {
+  const argv = process.argv.slice(2);
+  if (argv.length === 0 || argv.includes("--help") || argv.includes("-h")) {
+    printHelp();
+    return;
+  }
+
+  const command = argv[0];
+  const format = getFlag(argv, "--format") ?? "terminal";
+
+  if (command === "init") {
+    const outPath = resolve(getFlag(argv, "--out") ?? "env.schema.json");
+    if (existsSync(outPath) && !argv.includes("--force")) {
+      console.error(`File already exists: ${outPath} (use --force to overwrite)`);
+      process.exitCode = 1;
+      return;
+    }
+    const starter: EnvSchema = {
+      variables: {
+        NODE_ENV: { type: "enum", values: ["development", "staging", "production"] },
+        PORT: { type: "port", required: false },
+        DATABASE_URL: { type: "url", minLength: 12 },
+        API_SECRET: { type: "string", minLength: 16 },
+      },
+    };
+    writeFileSync(outPath, `${JSON.stringify(starter, null, 2)}\n`, "utf8");
+    console.log(`Created starter env schema at ${outPath}`);
+    return;
+  }
+
+  if (command === "check-sql") {
+    const target = argv[1];
+    if (!target) {
+      console.error("Usage: pg-deploycheck check-sql <file-or-dir>");
+      process.exitCode = 1;
+      return;
+    }
+    const files = collectSqlFiles(target);
+    const sqlResults = files.map((file) => analyzeSql(readFileSync(file, "utf8"), file));
+    emitReport(buildReport(sqlResults, []), format);
+    return;
+  }
+
+  if (command === "check-env") {
+    const schemaPath = getFlag(argv, "--schema");
+    const envPath = getFlag(argv, "--env");
+    const examplePath = getFlag(argv, "--example");
+    const envResults: EnvAnalysisResult[] = [];
+
+    if (schemaPath && envPath) {
+      const schema = JSON.parse(readFileSync(resolve(schemaPath), "utf8")) as EnvSchema;
+      const parsed = parseEnvFile(readFileSync(resolve(envPath), "utf8"));
+      envResults.push(analyzeEnv(schema, parsed.values, { file: envPath, lineMap: parsed.lines }));
+    }
+    if (examplePath) {
+      envResults.push(scanExampleForSecrets(readFileSync(resolve(examplePath), "utf8"), examplePath));
+    }
+    if (envResults.length === 0) {
+      console.error("Provide --schema <file> --env <file> and/or --example <file>");
+      process.exitCode = 1;
+      return;
+    }
+    emitReport(buildReport([], envResults), format);
+    return;
+  }
+
+  if (command === "check") {
+    const sqlTarget = getFlag(argv, "--sql");
+    const schemaPath = getFlag(argv, "--schema");
+    const envPath = getFlag(argv, "--env");
+    const examplePath = getFlag(argv, "--example");
+
+    const sqlResults = sqlTarget
+      ? collectSqlFiles(sqlTarget).map((f) => analyzeSql(readFileSync(f, "utf8"), f))
+      : [];
+    const envResults: EnvAnalysisResult[] = [];
+    if (schemaPath && envPath) {
+      const schema = JSON.parse(readFileSync(resolve(schemaPath), "utf8")) as EnvSchema;
+      const parsed = parseEnvFile(readFileSync(resolve(envPath), "utf8"));
+      envResults.push(analyzeEnv(schema, parsed.values, { file: envPath, lineMap: parsed.lines }));
+    }
+    if (examplePath) {
+      envResults.push(scanExampleForSecrets(readFileSync(resolve(examplePath), "utf8"), examplePath));
+    }
+    emitReport(buildReport(sqlResults, envResults), format);
+    return;
+  }
+
+  console.error(`Unknown command: ${command}`);
+  printHelp();
+  process.exitCode = 1;
+}
+
+try {
+  main();
+} catch (err: unknown) {
+  console.error(err instanceof Error ? err.message : String(err));
+  process.exitCode = 1;
+}

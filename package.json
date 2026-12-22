@@ -1,0 +1,36 @@
+{
+  "name": "@lexkurion/pg-deploycheck",
+  "version": "0.1.0",
+  "description": "Zero-config PostgreSQL migration lock analyzer, env schema validator, and .env.example secret-leak scanner for CI/CD.",
+  "type": "module",
+  "license": "MIT",
+  "author": "LexKurion <contact@lexkurion.com>",
+  "homepage": "https://lexkurion.com",
+  "funding": {
+    "type": "github",
+    "url": "https://github.com/sponsors/lexkurion"
+  },
+  "bin": {
+    "pg-deploycheck": "./bin/pg-deploycheck.ts"
+  },
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "scripts": {
+    "test": "node --test",
+    "start": "node ./bin/pg-deploycheck.ts"
+  },
+  "keywords": [
+    "postgresql",
+    "migrations",
+    "env",
+    "ci-cd",
+    "github-actions",
+    "devsecops",
+    "secrets",
+    "lexkurion"
+  ]
+}

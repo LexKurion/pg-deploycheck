@@ -1,0 +1,40 @@
+name: "pg-deploycheck Migration & Env Guard"
+description: "Detect locking PostgreSQL migrations, invalid env vars, and leaked secrets in .env.example before deploy."
+branding:
+  icon: "shield"
+  color: "green"
+
+inputs:
+  sql:
+    description: "SQL file or migrations directory"
+    required: false
+    default: ""
+  schema:
+    description: "Path to env schema JSON file"
+    required: false
+    default: ""
+  env:
+    description: "Path to .env file to validate"
+    required: false
+    default: ""
+  example:
+    description: "Path to .env.example to scan for leaked secrets"
+    required: false
+    default: ""
+  format:
+    description: "Output format: terminal | json | github"
+    required: false
+    default: "github"
+
+runs:
+  using: "composite"
+  steps:
+    - name: Run pg-deploycheck
+      shell: bash
+      run: |
+        ARGS=(check --format "${{ inputs.format }}")
+        [ -n "${{ inputs.sql }}" ] && ARGS+=(--sql "${{ inputs.sql }}")
+        [ -n "${{ inputs.schema }}" ] && ARGS+=(--schema "${{ inputs.schema }}")
+        [ -n "${{ inputs.env }}" ] && ARGS+=(--env "${{ inputs.env }}")
+        [ -n "${{ inputs.example }}" ] && ARGS+=(--example "${{ inputs.example }}")
+        node "${{ github.action_path }}/bin/pg-deploycheck.ts" "${ARGS[@]}"
