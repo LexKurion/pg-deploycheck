@@ -28,17 +28,38 @@ One accidental `CREATE INDEX` without `CONCURRENTLY` can lock a production table
 
 ## Quickstart
 
+Requires **Node.js >=22.18.0**.
+
+### Via npm / npx
+
 ```bash
+npm install -D @lexkurion/pg-deploycheck
+
 # 1. Create starter env schema
-node ./bin/pg-deploycheck.ts init --out env.schema.json
+npx @lexkurion/pg-deploycheck init --out env.schema.json
 
 # 2. Analyze SQL migrations
-node ./bin/pg-deploycheck.ts check-sql ./migrations
+npx @lexkurion/pg-deploycheck check-sql ./migrations
 
 # 3. Validate env & scan .env.example
-node ./bin/pg-deploycheck.ts check-env --schema env.schema.json --env .env --example .env.example
+npx @lexkurion/pg-deploycheck check-env --schema env.schema.json --env .env --example .env.example
 
 # 4. Run combined CI check with GitHub annotations
+npx @lexkurion/pg-deploycheck check --sql ./migrations --example .env.example --format github
+```
+
+### Programmatic Usage
+
+```ts
+import { analyzeSql, analyzeEnv, scanExampleForSecrets } from "@lexkurion/pg-deploycheck";
+```
+
+### From source
+
+```bash
+node ./bin/pg-deploycheck.ts init --out env.schema.json
+node ./bin/pg-deploycheck.ts check-sql ./migrations
+node ./bin/pg-deploycheck.ts check-env --schema env.schema.json --env .env --example .env.example
 node ./bin/pg-deploycheck.ts check --sql ./migrations --example .env.example --format github
 ```
 
@@ -62,6 +83,7 @@ node --test
 
 If `pg-deploycheck` saved your team from a locked-table outage, consider sponsoring at [github.com/sponsors/lexkurion](https://github.com/sponsors/lexkurion). Corporate tiers: `sponsors@lexkurion.com`.
 
-## License
+## Repository & License
 
-MIT © 2026 [LexKurion](https://lexkurion.com)
+- GitHub: [github.com/LexKurion/pg-deploycheck](https://github.com/LexKurion/pg-deploycheck)
+- MIT © 2026 [LexKurion](https://lexkurion.com)

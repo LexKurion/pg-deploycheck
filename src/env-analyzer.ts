@@ -1,6 +1,6 @@
 import type { EnvAnalysisResult, EnvSchema, EnvVarSpec, Finding } from "./types.ts";
 
-const SECRET_LEAK_PATTERNS: readonly Array<{ name: string; regex: RegExp }> = [
+const SECRET_LEAK_PATTERNS: readonly { name: string; regex: RegExp }[] = [
   { name: "AWS access key", regex: /\bAKIA[0-9A-Z]{16}\b/ },
   { name: "Stripe live secret", regex: /\bsk_live_[0-9A-Za-z]{16,}\b/ },
   { name: "OpenAI/Anthropic key", regex: /\bsk-[0-9A-Za-z_-]{20,}\b/ },
