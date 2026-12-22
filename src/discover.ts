@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, statSync } from "node:fs";
-import { isAbsolute, join, relative, resolve } from "node:path";
+import { existsSync, realpathSync, statSync } from "node:fs";
+import { isAbsolute, relative, resolve, sep } from "node:path";
 
 export const DEFAULT_MIGRATION_DIRS: readonly string[] = [
   "prisma/migrations",
@@ -32,7 +32,17 @@ export function discoverEnvExample(rootDir: string = process.cwd()): string | un
 
 function isInsidePath(filePath: string, scopePath: string): boolean {
   const rel = relative(scopePath, filePath);
-  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+  return rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
+}
+
+function runGit(args: string[], cwd: string, failure: string): string {
+  try {
+    return execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024 });
+  } catch (err: unknown) {
+    const { stderr, message } = err as { stderr?: string; message: string };
+    const detail = (stderr?.trim() || message).split("\n")[0];
+    throw new Error(`${failure} (${detail})`);
+  }
 }
 
 export function getChangedSqlFiles(
@@ -48,30 +58,28 @@ export function getChangedSqlFiles(
     throw new Error(`Invalid baseRef "${trimmed}": must not start with "-"`);
   }
 
-  const repoRoot = execFileSync("git", ["rev-parse", "--show-toplevel"], {
-    cwd,
-    encoding: "utf8",
-  }).trim();
-
-  const rawOutput = execFileSync(
-    "git",
-    ["diff", "--name-only", "--diff-filter=ACMR", `${trimmed}...HEAD`],
-    {
-      cwd: repoRoot,
-      encoding: "utf8",
-    },
+  const repoRoot = realpathSync(
+    runGit(["rev-parse", "--show-toplevel"], cwd, "--changed-only needs a Git repository").replace(/\r?\n$/, ""),
   );
 
-  const normalizedScopes = scopePaths?.map((p) => resolve(cwd, p));
+  // -z keeps file names exact; without it Git quotes names such as "002_ação.sql".
+  const rawOutput = runGit(
+    ["diff", "--name-only", "-z", "--diff-filter=ACMR", `${trimmed}...HEAD`],
+    repoRoot,
+    `Cannot compare with base "${trimmed}". Check --base, and in GitHub Actions use actions/checkout with fetch-depth: 0`,
+  );
+
+  const scopes = scopePaths?.map((p) => {
+    const abs = resolve(cwd, p);
+    if (!existsSync(abs)) throw new Error(`Path not found: ${p}`);
+    return realpathSync(abs);
+  });
   const files: string[] = [];
-  for (const line of rawOutput.split("\n")) {
-    const rel = line.trim();
-    if (!rel || !rel.endsWith(".sql")) continue;
+  for (const rel of rawOutput.split("\0")) {
+    if (!rel.endsWith(".sql")) continue;
     const abs = resolve(repoRoot, rel);
     if (!existsSync(abs) || !statSync(abs).isFile()) continue;
-    if (normalizedScopes && normalizedScopes.length > 0) {
-      if (!normalizedScopes.some((scope) => isInsidePath(abs, scope))) continue;
-    }
+    if (scopes && scopes.length > 0 && !scopes.some((scope) => isInsidePath(abs, scope))) continue;
     files.push(abs);
   }
 

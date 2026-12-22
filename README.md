@@ -75,6 +75,9 @@ node ./bin/pg-deploycheck.ts check --sql ./migrations --example .env.example --f
 ## GitHub Actions
 
 ```yaml
+- uses: actions/checkout@v4
+  with:
+    fetch-depth: 0 # changed-only needs the base branch history
 - uses: LexKurion/pg-deploycheck@v0.1.2
   with:
     auto: "true"

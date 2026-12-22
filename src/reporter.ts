@@ -25,11 +25,20 @@ export function formatJson(report: GuardReport): string {
   return JSON.stringify(report, null, 2);
 }
 
+// GitHub reads each "::" line as a command, so file names and messages must be escaped.
+function escapeData(value: string): string {
+  return value.replace(/%/g, "%25").replace(/\r/g, "%0D").replace(/\n/g, "%0A");
+}
+
+function escapeProperty(value: string): string {
+  return escapeData(value).replace(/:/g, "%3A").replace(/,/g, "%2C");
+}
+
 export function formatGithubActions(report: GuardReport): string {
   const findings = collectFindings(report);
   const lines: string[] = [];
   for (const f of findings) {
-    lines.push(`::${f.severity} file=${f.file},line=${f.line},title=${f.ruleId}::${f.message} (${f.hint})`);
+    lines.push(`::${f.severity} file=${escapeProperty(f.file)},line=${f.line},title=${escapeProperty(f.ruleId)}::${escapeData(`${f.message} (${f.hint})`)}`);
   }
   lines.push("");
   lines.push(`## pg-deploycheck — ${report.passed ? "PASS" : "FAIL"}`);

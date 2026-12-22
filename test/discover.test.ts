@@ -1,14 +1,16 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { describe, it } from "node:test";
+import { afterEach, beforeEach, describe, it } from "node:test";
 import {
   discoverEnvExample,
   discoverMigrationDirs,
   getChangedSqlFiles,
 } from "../src/discover.ts";
+import { formatGithubActions } from "../src/reporter.ts";
+import { analyzeSql } from "../src/sql-analyzer.ts";
 
 const CLI = resolve("bin/pg-deploycheck.ts");
 
@@ -111,5 +113,70 @@ describe("pg-deploycheck discovery & changed-only mode", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  describe("never passes without looking", () => {
+    let root = "";
+    let dir = "";
+    const check = (...args: string[]) =>
+      spawnSync(process.execPath, [CLI, "check", ...args], { cwd: dir, encoding: "utf8" });
+
+    beforeEach(() => {
+      root = mkdtempSync(join(tmpdir(), "pg-guard-"));
+      dir = join(root, "repo");
+      mkdirSync(join(dir, "migrations"), { recursive: true });
+      git(["init", "-b", "main"], dir);
+      git(["config", "user.name", "Test"], dir);
+      git(["config", "user.email", "test@example.com"], dir);
+      git(["commit", "--allow-empty", "-m", "base"], dir);
+      git(["checkout", "-b", "feat"], dir);
+      writeFileSync(join(dir, "migrations/002_a\u00e7\u00e3o.sql"), "DROP TABLE users;\n", "utf8");
+      git(["add", "."], dir);
+      git(["commit", "-m", "bad"], dir);
+    });
+    afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+    it("finds changed files with non-ASCII names", () => {
+      assert.equal(check("--changed-only", "--base", "main").status, 1);
+    });
+
+    it("follows a symlinked --sql path", () => {
+      symlinkSync(join(dir, "migrations"), join(root, "link"));
+      const res = check("--sql", join(root, "link"), "--changed-only", "--base", "main");
+      assert.equal(res.status, 1);
+      assert.match(res.stderr, /Checked 1 SQL file/);
+    });
+
+    it("rejects a --sql path that does not exist", () => {
+      const res = check("--sql", "migrationz", "--changed-only", "--base", "main");
+      assert.equal(res.status, 1);
+      assert.match(res.stderr, /Path not found: migrationz/);
+    });
+
+    it("explains a missing base ref", () => {
+      const res = check("--changed-only", "--base", "origin/nope");
+      assert.equal(res.status, 1);
+      assert.match(res.stderr, /fetch-depth: 0/);
+    });
+
+    it("fails when there is nothing to check, but not when no migration changed", () => {
+      mkdirSync(join(dir, "empty"));
+      assert.equal(check("--sql", "empty").status, 1);
+      assert.equal(spawnSync(process.execPath, [CLI, "check", "--auto"], { cwd: join(dir, "empty") }).status, 1);
+      const res = check("--changed-only", "--base", "HEAD");
+      assert.equal(res.status, 0);
+      assert.match(res.stderr, /Checked 0 SQL file/);
+    });
+  });
+
+  it("escapes file names in GitHub annotations", () => {
+    const out = formatGithubActions({
+      sqlResults: [analyzeSql("DROP TABLE users;", "a,b\n::error::x.sql")],
+      envResults: [],
+      totalErrors: 1,
+      totalWarnings: 0,
+      passed: false,
+    });
+    assert.match(out, /file=a%2Cb%0A%3A%3Aerror%3A%3Ax\.sql,line=/);
   });
 });

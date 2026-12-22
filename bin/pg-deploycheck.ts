@@ -83,6 +83,7 @@ function buildReport(
 }
 
 function emitReport(report: GuardReport, format: string): void {
+  console.error(`Checked ${report.sqlResults.length} SQL file(s) and ${report.envResults.length} env file(s).`);
   if (format === "json") console.log(formatJson(report));
   else if (format === "github") console.log(formatGithubActions(report));
   else console.log(formatTerminal(report));
@@ -171,12 +172,10 @@ function main(): void {
     const examplePath = explicitExample ?? (autoMode ? discoverEnvExample(process.cwd()) : undefined);
 
     if (sqlTargets.length === 0 && !changedOnly && !(schemaPath && envPath) && !examplePath) {
-      if (autoMode) {
-        emitReport(buildReport([], []), format);
-        return;
-      }
       console.error(
-        "Provide at least one target: --sql <file-or-dir>, --auto, --changed-only, --schema/--env, or --example",
+        autoMode
+          ? "--auto found no migration folder or .env.example here. Use --sql <file-or-dir>."
+          : "Provide at least one target: --sql <file-or-dir>, --auto, --changed-only, --schema/--env, or --example",
       );
       process.exitCode = 1;
       return;
@@ -208,6 +207,13 @@ function main(): void {
     }
     if (examplePath) {
       envResults.push(scanExampleForSecrets(readFileSync(resolve(examplePath), "utf8"), examplePath));
+    }
+
+    // With --changed-only, no changed migrations is a normal result. Otherwise it means a wrong path.
+    if (!changedOnly && sqlResults.length === 0 && envResults.length === 0) {
+      console.error("Nothing to check: no .sql files found.");
+      process.exitCode = 1;
+      return;
     }
 
     emitReport(buildReport(sqlResults, envResults), format);
