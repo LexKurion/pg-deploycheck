@@ -28,7 +28,9 @@ One accidental `CREATE INDEX` without `CONCURRENTLY` can lock a production table
 - **Inline Ignores:** Add `-- pg-deploycheck-ignore: <rule-id>` directly above intentional exceptions.
 - **Env Schema Validation:** Type-checks `string`, `number`, `boolean`, `url`, `email`, `enum`, `port`, `minLength`, and regex patterns.
 - **`.env.example` Secret Leak Detection:** Flags AWS, Stripe live, OpenAI/Anthropic, GitHub, Slack, and PEM private keys.
-- **GitHub Actions Native:** Emits `::error` / `::warning` annotations + Markdown summary (`action.yml` included).
+- **Auto-Detection (`--auto`):** Automatically finds `prisma/migrations`, `drizzle`, `supabase/migrations`, `migrations`, `db/migrate`, `sql/migrations`, and `.env.example`.
+- **PR Changed-Files Mode (`--changed-only --base <ref>`):** Only scans `.sql` files added or modified since the base branch so legacy migrations do not block new PRs.
+- **GitHub Actions Native:** Emits `::error` / `::warning` annotations + Markdown step summary (`action.yml` included).
 
 ## Quickstart
 
@@ -50,6 +52,9 @@ npx @lexkurion/pg-deploycheck check-env --schema env.schema.json --env .env --ex
 
 # 4. Run combined CI check with GitHub annotations
 npx @lexkurion/pg-deploycheck check --sql ./migrations --example .env.example --format github
+
+# 5. Zero-config auto-detect (Prisma, Drizzle, Supabase, .env.example) + PR changed-only mode
+npx @lexkurion/pg-deploycheck check --auto --changed-only --base origin/main --format github
 ```
 
 ### Programmatic Usage
@@ -70,10 +75,11 @@ node ./bin/pg-deploycheck.ts check --sql ./migrations --example .env.example --f
 ## GitHub Actions
 
 ```yaml
-- uses: LexKurion/pg-deploycheck@v0.1.1
+- uses: LexKurion/pg-deploycheck@v0.1.2
   with:
-    sql: migrations
-    example: .env.example
+    auto: "true"
+    changed-only: "true"
+    base-ref: origin/main
     format: github
 ```
 

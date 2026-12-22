@@ -2,6 +2,11 @@
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import {
+  discoverEnvExample,
+  discoverMigrationDirs,
+  getChangedSqlFiles,
+} from "../src/discover.ts";
+import {
   analyzeEnv,
   parseEnvFile,
   scanExampleForSecrets,
@@ -18,8 +23,13 @@ Usage:
   pg-deploycheck init [--out env.schema.json]
   pg-deploycheck check-sql <file-or-dir> [--format terminal|json|github]
   pg-deploycheck check-env --schema <file> --env <file> [--example <file>] [--format terminal|json|github]
-  pg-deploycheck check [--sql <file-or-dir>] [--schema <file>] [--env <file>] [--example <file>] [--format terminal|json|github]
+  pg-deploycheck check [--sql <file-or-dir>] [--auto] [--changed-only] [--base <ref>] [--schema <file>] [--env <file>] [--example <file>] [--format terminal|json|github]
   pg-deploycheck --help
+
+Options:
+  --auto          Auto-detect common migration dirs (prisma/migrations, drizzle, supabase/migrations, migrations, db/migrate, sql/migrations) and .env.example
+  --changed-only  Only analyze .sql files added/changed compared to --base (default: origin/main)
+  --base <ref>    Git base ref for --changed-only (default: origin/main)
 `);
 }
 
@@ -147,13 +157,49 @@ function main(): void {
 
   if (command === "check") {
     const sqlTarget = getFlag(argv, "--sql");
+    const autoMode = argv.includes("--auto");
+    const changedOnly = argv.includes("--changed-only");
+    const baseFlag = getFlag(argv, "--base");
     const schemaPath = getFlag(argv, "--schema");
     const envPath = getFlag(argv, "--env");
-    const examplePath = getFlag(argv, "--example");
+    const explicitExample = getFlag(argv, "--example");
 
-    const sqlResults = sqlTarget
-      ? collectSqlFiles(sqlTarget).map((f) => analyzeSql(readFileSync(f, "utf8"), f))
-      : [];
+    const sqlTargets: string[] = [];
+    if (sqlTarget) sqlTargets.push(sqlTarget);
+    else if (autoMode) sqlTargets.push(...discoverMigrationDirs(process.cwd()));
+
+    const examplePath = explicitExample ?? (autoMode ? discoverEnvExample(process.cwd()) : undefined);
+
+    if (sqlTargets.length === 0 && !changedOnly && !(schemaPath && envPath) && !examplePath) {
+      if (autoMode) {
+        emitReport(buildReport([], []), format);
+        return;
+      }
+      console.error(
+        "Provide at least one target: --sql <file-or-dir>, --auto, --changed-only, --schema/--env, or --example",
+      );
+      process.exitCode = 1;
+      return;
+    }
+
+    let sqlFiles: string[] = [];
+    if (changedOnly) {
+      const baseRef = baseFlag ?? "origin/main";
+      const scopePaths = sqlTarget ? [sqlTarget] : sqlTargets.length > 0 ? sqlTargets : undefined;
+      sqlFiles = getChangedSqlFiles(baseRef, process.cwd(), scopePaths);
+    } else {
+      const seen = new Set<string>();
+      for (const target of sqlTargets) {
+        for (const file of collectSqlFiles(target)) {
+          if (!seen.has(file)) {
+            seen.add(file);
+            sqlFiles.push(file);
+          }
+        }
+      }
+    }
+
+    const sqlResults = sqlFiles.map((f) => analyzeSql(readFileSync(f, "utf8"), f));
     const envResults: EnvAnalysisResult[] = [];
     if (schemaPath && envPath) {
       const schema = validateEnvSchema(JSON.parse(readFileSync(resolve(schemaPath), "utf8")) as unknown);
@@ -163,11 +209,7 @@ function main(): void {
     if (examplePath) {
       envResults.push(scanExampleForSecrets(readFileSync(resolve(examplePath), "utf8"), examplePath));
     }
-    if (sqlResults.length === 0 && envResults.length === 0) {
-      console.error("Provide at least one target: --sql <file-or-dir>, --schema/--env, or --example");
-      process.exitCode = 1;
-      return;
-    }
+
     emitReport(buildReport(sqlResults, envResults), format);
     return;
   }

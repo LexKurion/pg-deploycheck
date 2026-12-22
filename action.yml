@@ -9,6 +9,18 @@ inputs:
     description: "SQL file or migrations directory"
     required: false
     default: ""
+  auto:
+    description: "Auto-detect common migration dirs (Prisma, Drizzle, Supabase, etc.) and .env.example"
+    required: false
+    default: "false"
+  changed-only:
+    description: "Only scan .sql files added/changed compared to base-ref"
+    required: false
+    default: "false"
+  base-ref:
+    description: "Git base ref for changed-only mode (e.g. origin/main)"
+    required: false
+    default: ""
   schema:
     description: "Path to env schema JSON file"
     required: false
@@ -34,6 +46,9 @@ runs:
       env:
         ACTION_PATH: ${{ github.action_path }}
         INPUT_SQL: ${{ inputs.sql }}
+        INPUT_AUTO: ${{ inputs.auto }}
+        INPUT_CHANGED_ONLY: ${{ inputs.changed-only }}
+        INPUT_BASE_REF: ${{ inputs.base-ref }}
         INPUT_SCHEMA: ${{ inputs.schema }}
         INPUT_ENV: ${{ inputs.env }}
         INPUT_EXAMPLE: ${{ inputs.example }}
@@ -41,7 +56,16 @@ runs:
       run: |
         ARGS=(check --format "${INPUT_FORMAT:-github}")
         if [ -n "${INPUT_SQL:-}" ]; then ARGS+=(--sql "$INPUT_SQL"); fi
+        if [ "${INPUT_AUTO:-false}" = "true" ]; then ARGS+=(--auto); fi
+        if [ "${INPUT_CHANGED_ONLY:-false}" = "true" ]; then ARGS+=(--changed-only); fi
+        if [ -n "${INPUT_BASE_REF:-}" ]; then ARGS+=(--base "$INPUT_BASE_REF"); fi
         if [ -n "${INPUT_SCHEMA:-}" ]; then ARGS+=(--schema "$INPUT_SCHEMA"); fi
         if [ -n "${INPUT_ENV:-}" ]; then ARGS+=(--env "$INPUT_ENV"); fi
         if [ -n "${INPUT_EXAMPLE:-}" ]; then ARGS+=(--example "$INPUT_EXAMPLE"); fi
-        node "$ACTION_PATH/bin/pg-deploycheck.ts" "${ARGS[@]}"
+        STATUS=0
+        OUTPUT=$(node "$ACTION_PATH/bin/pg-deploycheck.ts" "${ARGS[@]}") || STATUS=$?
+        printf '%s\n' "$OUTPUT"
+        if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+          printf '%s\n' "$OUTPUT" >> "$GITHUB_STEP_SUMMARY"
+        fi
+        exit "$STATUS"
