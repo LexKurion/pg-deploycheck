@@ -9,7 +9,8 @@ interface SqlStatement {
   nested: boolean;
 }
 
-const IGNORE_COMMENT_RE = /--\s*pg-deploycheck-ignore:\s*([a-z0-9_.,-\s]+)/gi;
+// Only the comma-separated rule list counts, so a reason may follow it.
+const IGNORE_COMMENT_RE = /--\s*pg-deploycheck-ignore:\s*([a-z0-9_.-]+(?:\s*,\s*[a-z0-9_.-]+)*)/gi;
 
 function extractIgnoredRules(text: string): Set<string> {
   const ignored = new Set<string>();
@@ -67,6 +68,9 @@ function splitStatements(
   let startLine = firstLine;
   let ignores = new Set(inheritedIgnores);
   let bodies: Array<{ text: string; line: number }> = [];
+  // The statements flushed last, for an ignore comment that trails them on the same line.
+  let last: SqlStatement[] = [];
+  let lastLine = 0;
 
   const append = (text: string): void => {
     if (code === "") startLine = line;
@@ -77,15 +81,26 @@ function splitStatements(
     let clean = code.replace(/\s+/g, " ").trim();
     if (nested) clean = stripBlockKeywords(clean);
     if (clean) {
+      const first = statements.length;
       statements.push({ code: clean, startLine, ignoredRules: ignores, nested });
       // A DO block runs its body right away; a function body only runs when called.
       if (/^DO\b/i.test(clean)) {
         for (const body of bodies) statements.push(...splitStatements(body.text, body.line, ignores, true));
       }
       ignores = new Set(inheritedIgnores);
+      last = statements.slice(first);
+      lastLine = line;
     }
     code = "";
     bodies = [];
+  };
+
+  const addIgnores = (start: number, end: number): void => {
+    const trailing = code === "" && line === lastLine && /^[ \t\r]*(?:\n|$)/.test(sql.slice(end));
+    for (const rule of extractIgnoredRules(sql.slice(start, end))) {
+      if (trailing) for (const stmt of last) stmt.ignoredRules.add(rule);
+      else ignores.add(rule);
+    }
   };
 
   let i = 0;
@@ -96,11 +111,11 @@ function splitStatements(
     if (sql.startsWith("--", i)) {
       end = sql.indexOf("\n", i);
       if (end === -1) end = sql.length;
-      for (const r of extractIgnoredRules(sql.slice(i, end))) ignores.add(r);
+      addIgnores(i, end);
       if (code) code += " ";
     } else if (sql.startsWith("/*", i)) {
       end = endOfBlockComment(sql, i);
-      for (const r of extractIgnoredRules(sql.slice(i, end))) ignores.add(r);
+      addIgnores(i, end);
       if (code) code += " ";
     } else if (ch === "'") {
       end = endOfQuoted(sql, i, "'", /(?:^|[^\w$])E$/i.test(code));
@@ -161,10 +176,41 @@ function topLevel(code: string): string {
 }
 
 const NAME = String.raw`(?:"[^"]*"|[^\s.,()"]+)`;
+const QUALIFIED_NAME = String.raw`${NAME}(?: ?\. ?${NAME})*`;
 const ALTER_TABLE_RE = new RegExp(
-  String.raw`^ALTER TABLE (?:IF EXISTS )?(?:ONLY )?${NAME}(?: ?\. ?${NAME})*(?: ?\*)? ?`,
+  String.raw`^ALTER TABLE (?:IF EXISTS )?(?:ONLY )?(${QUALIFIED_NAME})(?: ?\*)? ?`,
   "i",
 );
+// IF NOT EXISTS is left out on purpose: the table may already be there, with data.
+const CREATE_TABLE_RE = new RegExp(
+  String.raw`^CREATE (?:(?:GLOBAL |LOCAL )?(?:TEMP |TEMPORARY )|UNLOGGED )?TABLE (?!IF NOT EXISTS\b)(${QUALIFIED_NAME})`,
+  "i",
+);
+const CREATE_INDEX_TABLE_RE = new RegExp(
+  String.raw`^CREATE (?:UNIQUE )?INDEX (?:CONCURRENTLY )?(?:IF NOT EXISTS )?(?:(?!ON )${NAME} )?ON (?:ONLY )?(${QUALIFIED_NAME})`,
+  "i",
+);
+const REFERENCES_RE = new RegExp(String.raw`\bREFERENCES (${QUALIFIED_NAME})`, "gi");
+const VOLATILE_DEFAULT_RE =
+  /\bDEFAULT\b.*\b(?:random|gen_random_uuid|gen_random_bytes|uuid_generate_v\w+|uuidv[47]|clock_timestamp|timeofday|nextval) ?\(/i;
+const SERIAL_COLUMN_RE = new RegExp(
+  String.raw`^ADD (?:COLUMN )?(?!COLUMN )(?:IF NOT EXISTS )?${NAME} (?:small|big)?serial[248]?\b`,
+  "i",
+);
+const WITH_DML_RE = new RegExp(
+  String.raw`^WITH (?:RECURSIVE )?(?:${NAME} ?AS (?:NOT )?(?:MATERIALIZED )?,? ?)+(?:UPDATE|DELETE FROM)\b`,
+  "i",
+);
+
+/** A table name as PostgreSQL compares it: unquoted names fold to lower case, and `public.` is the default. */
+function tableKey(name: string): string {
+  return name
+    .split(".")
+    .map((part) => part.trim())
+    .map((part) => (part.startsWith('"q_') ? part.slice(3, -1) : part.toLowerCase()))
+    .join(".")
+    .replace(/^public\./, "");
+}
 const ALTER_COLUMN = String.raw`^ALTER (?:COLUMN )?(?!COLUMN )${NAME} ?`;
 const ALTER_TYPE_RE = new RegExp(`${ALTER_COLUMN}(?:SET DATA )?TYPE\\b`, "i");
 const SET_NOT_NULL_RE = new RegExp(`${ALTER_COLUMN}SET NOT NULL\\b`, "i");
@@ -173,10 +219,18 @@ const ADD_CONSTRAINT_RE = new RegExp(
   "i",
 );
 
-/** The comma-separated actions of an ALTER TABLE statement, without their parenthesised parts. */
+/** The comma-separated actions of an ALTER TABLE statement. */
 function alterTableActions(code: string): string[] {
   if (!ALTER_TABLE_RE.test(code)) return [];
-  return topLevel(code.replace(ALTER_TABLE_RE, "")).split(",").map((action) => action.trim());
+  const actions = [""];
+  let depth = 0;
+  for (const ch of code.replace(ALTER_TABLE_RE, "")) {
+    if (ch === "(") depth += 1;
+    if (ch === ")") depth -= 1;
+    if (ch === "," && depth === 0) actions.push("");
+    else actions[actions.length - 1] += ch;
+  }
+  return actions.map((action) => action.trim());
 }
 
 export function analyzeSql(sql: string, file = "migration.sql"): SqlAnalysisResult {
@@ -203,11 +257,39 @@ export function analyzeSql(sql: string, file = "migration.sql"): SqlAnalysisResu
   let unguardedAlter: SqlStatement | null = null;
   let hasLockTimeout = false;
   let inTransaction = false;
+  // Tables this file has created: still empty and unused, so locking them stalls nobody.
+  const newTables = new Set<string>();
 
   for (const stmt of statements) {
     const clean = stmt.code;
-    const actions = alterTableActions(clean);
+    const rawActions = alterTableActions(clean);
+    const actions = rawActions.map(topLevel);
     reported = new Set();
+
+    const altered = ALTER_TABLE_RE.exec(clean)?.[1];
+    const indexed = CREATE_INDEX_TABLE_RE.exec(clean)?.[1];
+    const target = altered ?? indexed;
+    const onNewTable = target !== undefined && newTables.has(tableKey(target));
+    // A foreign key also locks the table it points to.
+    const locksOnlyNewTables =
+      onNewTable && [...clean.matchAll(REFERENCES_RE)].every((m) => newTables.has(tableKey(m[1])));
+
+    // A table created inside a DO block may be conditional, so it does not count.
+    const created = stmt.nested ? undefined : CREATE_TABLE_RE.exec(clean)?.[1];
+    if (created) newTables.add(tableKey(created));
+    for (const dropped of /^DROP TABLE (?:IF EXISTS )?(.*)/i.exec(clean)?.[1].split(",") ?? []) {
+      newTables.delete(tableKey(dropped.replace(/ (?:CASCADE|RESTRICT)$/i, "")));
+    }
+    if (altered) {
+      const renamed = actions.map((a) => /^RENAME TO (\S+)/i.exec(a)?.[1]).find(Boolean);
+      if (renamed) {
+        const schema = tableKey(altered).replace(/[^.]*$/, "");
+        newTables.delete(tableKey(altered));
+        if (onNewTable) newTables.add(schema + tableKey(renamed));
+        else newTables.delete(schema + tableKey(renamed));
+      }
+      if (actions.some((a) => /^SET SCHEMA\b/i.test(a))) newTables.delete(tableKey(altered));
+    }
 
     if (!stmt.nested) {
       if (/^(?:BEGIN|START TRANSACTION)\b/i.test(clean)) inTransaction = true;
@@ -217,10 +299,10 @@ export function analyzeSql(sql: string, file = "migration.sql"): SqlAnalysisResu
     const lockTimeout = /^SET (?:SESSION |LOCAL )?lock_timeout ?(?:=|TO\b) ?'?\s*([\w.]+)/i.exec(clean);
     if (lockTimeout) hasLockTimeout = Number.parseFloat(lockTimeout[1]) > 0;
     if (/^RESET (?:lock_timeout|ALL)\b/i.test(clean)) hasLockTimeout = false;
-    if (/^ALTER TABLE\b/i.test(clean) && !hasLockTimeout) unguardedAlter ??= stmt;
+    if (/^ALTER TABLE\b/i.test(clean) && !hasLockTimeout && !locksOnlyNewTables) unguardedAlter ??= stmt;
 
     // 1. CREATE [UNIQUE] INDEX without CONCURRENTLY
-    if (/^CREATE (?:UNIQUE )?INDEX\b(?! CONCURRENTLY\b)/i.test(clean)) {
+    if (!onNewTable && /^CREATE (?:UNIQUE )?INDEX\b(?! CONCURRENTLY\b)/i.test(clean)) {
       push(
         stmt,
         "pg-create-index-concurrently",
@@ -253,8 +335,23 @@ export function analyzeSql(sql: string, file = "migration.sql"): SqlAnalysisResu
       );
     }
 
+    // 16. ADD COLUMN that rewrites the table to fill in a value per row
+    if (
+      !onNewTable &&
+      rawActions.some((a) => addsColumn(a) && (SERIAL_COLUMN_RE.test(a) || VOLATILE_DEFAULT_RE.test(a)))
+    ) {
+      push(
+        stmt,
+        "pg-add-column-volatile-default",
+        "error",
+        "Adding a serial column or a column with a volatile DEFAULT rewrites the table under an ACCESS EXCLUSIVE lock",
+        "Add the column without a default, set the default in a second statement, then backfill in batches.",
+      );
+    }
+
     // 4. ADD CONSTRAINT ... FOREIGN KEY without NOT VALID
     const addsUnvalidated = (kind: string): boolean =>
+      !onNewTable &&
       actions.some((a) => ADD_CONSTRAINT_RE.exec(a)?.[1].toUpperCase() === kind && !/\bNOT VALID\b/i.test(a));
     if (addsUnvalidated("FOREIGN KEY")) {
       push(
@@ -289,12 +386,16 @@ export function analyzeSql(sql: string, file = "migration.sql"): SqlAnalysisResu
     }
 
     // 7. Destructive DROP TABLE / DROP COLUMN / TRUNCATE
-    if (/^(?:DROP TABLE|TRUNCATE)\b/i.test(clean) || actions.some((a) => /^DROP (?!CONSTRAINT\b)/i.test(a))) {
+    if (
+      /^(?:DROP (?:TABLE|SCHEMA|DATABASE|OWNED)|TRUNCATE)\b/i.test(clean) ||
+      /^DROP\b.*\bCASCADE$/i.test(clean) ||
+      actions.some((a) => /^DROP (?!CONSTRAINT\b)/i.test(a))
+    ) {
       push(
         stmt,
         "pg-destructive-drop-or-truncate",
         "error",
-        "Destructive DROP TABLE / DROP COLUMN / TRUNCATE statement detected",
+        "Destructive DROP (table, column, schema, database, owned or CASCADE) or TRUNCATE statement detected",
         "Ensure all running code stopped referencing it; acknowledge explicitly with -- pg-deploycheck-ignore: pg-destructive-drop-or-truncate if intentional.",
       );
     }
@@ -333,7 +434,8 @@ export function analyzeSql(sql: string, file = "migration.sql"): SqlAnalysisResu
     }
 
     // 12. UPDATE or DELETE FROM without WHERE
-    if (/^(?:UPDATE|DELETE FROM)\b/i.test(clean) && !/\bWHERE\b/i.test(topLevel(clean))) {
+    const outer = topLevel(clean);
+    if ((/^(?:UPDATE|DELETE FROM)\b/i.test(outer) || WITH_DML_RE.test(outer)) && !/\bWHERE\b/i.test(outer)) {
       push(
         stmt,
         "pg-dml-without-where",
@@ -355,7 +457,7 @@ export function analyzeSql(sql: string, file = "migration.sql"): SqlAnalysisResu
     }
 
     // 14. SET NOT NULL scans the table
-    if (actions.some((a) => SET_NOT_NULL_RE.test(a)) || addsUnvalidated("NOT NULL")) {
+    if ((!onNewTable && actions.some((a) => SET_NOT_NULL_RE.test(a))) || addsUnvalidated("NOT NULL")) {
       push(
         stmt,
         "pg-set-not-null",
@@ -367,6 +469,7 @@ export function analyzeSql(sql: string, file = "migration.sql"): SqlAnalysisResu
 
     // 15. UNIQUE / PRIMARY KEY that builds its index under a lock
     if (
+      !onNewTable &&
       actions.some(
         (a) =>
           (/^(?:UNIQUE|PRIMARY KEY)$/i.test(ADD_CONSTRAINT_RE.exec(a)?.[1] ?? "") ||

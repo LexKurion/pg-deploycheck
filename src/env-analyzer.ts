@@ -10,11 +10,15 @@ const VALID_VAR_TYPES: readonly EnvVarType[] = [
   "port",
 ];
 
-const SECRET_LEAK_PATTERNS: readonly { name: string; regex: RegExp }[] = [
+const SECRET_LEAK_PATTERNS: readonly { name: string; regex: RegExp; placeholder?: RegExp }[] = [
   { name: "AWS access key", regex: /\bAKIA[0-9A-Z]{16}\b/ },
   { name: "Stripe live secret", regex: /\bsk_live_[0-9A-Za-z]{16,}\b/ },
   { name: "Stripe restricted live key", regex: /\brk_live_[0-9A-Za-z]{16,}\b/ },
-  { name: "OpenAI/Anthropic key", regex: /\bsk-[0-9A-Za-z_-]{20,}\b/ },
+  {
+    name: "OpenAI/Anthropic key",
+    regex: /\bsk-[0-9A-Za-z_-]{20,}\b/,
+    placeholder: /your|replace|example|placeholder|xxx/i,
+  },
   { name: "Google API key", regex: /\bAIza[0-9A-Za-z_-]{35}\b/ },
   { name: "GitHub token", regex: /\bgh[pousr]_[0-9A-Za-z_]{20,}\b/ },
   { name: "npm token", regex: /\bnpm_[0-9A-Za-z]{30,}\b/ },
@@ -89,14 +93,11 @@ export function parseEnvFile(content: string): { values: Record<string, string>;
     if (!trimmed || trimmed.startsWith("#")) continue;
     const eqIdx = trimmed.indexOf("=");
     if (eqIdx === -1) continue;
-    const key = trimmed.slice(0, eqIdx).trim();
-    let val = trimmed.slice(eqIdx + 1).trim();
-    if (
-      (val.startsWith('"') && val.endsWith('"')) ||
-      (val.startsWith("'") && val.endsWith("'"))
-    ) {
-      val = val.slice(1, -1);
-    }
+    const key = trimmed.slice(0, eqIdx).trim().replace(/^export\s+/, "");
+    const raw = trimmed.slice(eqIdx + 1);
+    // `#` starts a comment after a closing quote, or after a space in an unquoted value.
+    const quoted = /^(["'])(.*?)\1(?:\s+#.*)?$/.exec(raw.trim());
+    const val = quoted ? quoted[2] : raw.replace(/\s+#.*$/, "").trim();
     values[key] = val;
     lines[key] = i + 1;
   }
@@ -162,7 +163,8 @@ export function scanExampleForSecrets(content: string, file = ".env.example"): E
     const line = rawLines[i];
     if (line.trim().startsWith("#")) continue;
     for (const pat of SECRET_LEAK_PATTERNS) {
-      if (pat.regex.test(line)) {
+      const matches = line.match(new RegExp(pat.regex, "g")) ?? [];
+      if (matches.some((match) => !pat.placeholder?.test(match))) {
         findings.push({
           ruleId: "env-example-secret-leak",
           severity: "error",
